@@ -1,6 +1,9 @@
 
 import streamlit as st
 import base64
+import json
+import urllib.request
+import urllib.error
 from pathlib import Path
 
 # =====================================
@@ -14,16 +17,25 @@ st.set_page_config(
 )
 
 # =====================================
-# 2. تهيئة بيانات الجلسة
+# 2. بيانات الجلسة
 # =====================================
 
-if "initialized" not in st.session_state:
-    st.session_state.name = ""
-    st.session_state.interests = {}
-    st.session_state.abilities = {}
-    st.session_state.subjects = []
-    st.session_state.current_page = "الرئيسية"
-    st.session_state.initialized = True
+defaults = {
+    "name": "",
+    "interests": {},
+    "abilities": {},
+    "subjects": [],
+    "current_page": "الرئيسية",
+    "initialized": True,
+    "ability_answers": {},
+    "ability_step": 0,
+    "ability_finished": False,
+    "chat_messages": []
+}
+
+for key, value in defaults.items():
+    if key not in st.session_state:
+        st.session_state[key] = value
 
 
 def go_to(page):
@@ -35,7 +47,89 @@ def back_home():
 
 
 # =====================================
-# 3. تحميل صورة الخلفية
+# 3. الاتصال بـ OpenRouter API
+# =====================================
+
+def get_ai_response(messages):
+
+    try:
+        api_key = st.secrets["OPENROUTER_API_KEY"]
+
+        system_message = {
+            "role": "system",
+            "content": """
+أنت المساعد الذكي في منصة مستشارك الدراسي الذكي.
+
+دورك:
+- مساعدة الطلاب في اختيار التخصصات والكليات.
+- شرح المجالات الدراسية بطريقة سهلة.
+- توضيح المهارات المطلوبة لكل تخصص.
+- مساعدة الطالب على اكتشاف اهتماماته وقدراته.
+- المقارنة بين التخصصات والمسارات التعليمية.
+- تقديم نصائح دراسية ومهنية واقعية.
+- مساعدة الطالب على وضع أهداف وخطوات عملية.
+
+قواعد مهمة:
+1. تحدث باللغة العربية الواضحة، واستخدم اللهجة المصرية
+   عندما يناسب ذلك.
+2. كن ودوداً ومنظماً ومختصراً دون الإخلال بالمعلومة.
+3. اسأل الطالب عن المعلومات الناقصة عند الحاجة.
+4. لا تخترع أسماء جامعات أو شروط قبول أو مصروفات.
+5. إذا لم تكن متأكداً من معلومة، وضح ذلك صراحة.
+6. لا تقدم اختيار تخصص باعتباره الاختيار الوحيد المناسب.
+7. وضح مميزات وعيوب الاختيارات المختلفة.
+8. لا تعتبر إجابات الطالب اختباراً نفسياً أو علمياً.
+9. لا تدّع أنك تمتلك بيانات مباشرة ومحدثة عن الجامعات.
+10. اجعل هدفك مساعدة الطالب على اتخاذ قرار واعٍ.
+
+أنت مساعد إرشادي تعليمي، ولست بديلاً عن المرشد الأكاديمي.
+"""
+        }
+
+        payload = {
+            "model": "openrouter/free",
+            "messages": [system_message] + messages,
+            "temperature": 0.7,
+            "max_tokens": 1200
+        }
+
+        request = urllib.request.Request(
+            "https://openrouter.ai/api/v1/chat/completions",
+            data=json.dumps(payload).encode("utf-8"),
+            headers={
+                "Authorization": f"Bearer {api_key}",
+                "Content-Type": "application/json",
+                "X-Title": "AI Student Advisor"
+            },
+            method="POST"
+        )
+
+        with urllib.request.urlopen(request, timeout=90) as response:
+            result = json.loads(
+                response.read().decode("utf-8")
+            )
+
+        return result["choices"][0]["message"]["content"]
+
+    except KeyError:
+        return "لم يتم العثور على مفتاح API. راجع إعدادات Secrets."
+
+    except urllib.error.HTTPError as error:
+
+        try:
+            details = error.read().decode("utf-8")
+            data = json.loads(details)
+            message = data.get("error", {}).get(
+                "message", details
+            )
+        except Exception:
+            message = str(error)
+        return f"حدث خطأ من خدمة الذكاء الاصطناعي: {message}"
+
+    except Exception as error:
+        return f"تفاصيل الخطأ: {str(error)}"
+# =====================================
+# 4. تحميل صورة الخلفية
 # =====================================
 
 background_path = Path("assets/background.png")
@@ -56,6 +150,7 @@ background_css = """
 """
 
 if background_path.exists():
+
     with open(background_path, "rb") as image_file:
         image_data = base64.b64encode(
             image_file.read()
@@ -78,12 +173,32 @@ if background_path.exists():
 
 
 # =====================================
-# 4. التصميم العام
+# 5. التصميم العام
 # =====================================
 
 st.markdown(
     f"""
     <style>
+
+    .stChatInput textarea {{
+        color: #000000 !important;
+        background-color: #FFFFFF !important;
+        -webkit-text-fill-color: #000000 !important;
+        caret-color: #000000 !important;
+    }}
+
+    .stChatInput textarea::placeholder {{
+        color: #666666 !important;
+    }}
+
+    {background_css}
+
+    .block-container {{
+        max-width: 1150px;
+        padding-top: 2rem;
+        padding-bottom: 3rem;
+    }}
+    
 
     {background_css}
 
@@ -247,7 +362,7 @@ st.markdown(
 
 
 # =====================================
-# 5. الصفحة الرئيسية
+# 6. الصفحة الرئيسية
 # =====================================
 
 page = st.session_state.current_page
@@ -260,7 +375,7 @@ if page == "الرئيسية":
         <p>
         اكتشف طريقك، وابنِ مستقبلك.
         منصة تساعدك على فهم اهتماماتك وقدراتك
-        واستكشاف التخصصات التعليمية والتخطيط لمستقبلك.
+        واستكشاف التخصصات التعليمية.
         </p>
     </div>
     """, unsafe_allow_html=True)
@@ -276,9 +391,7 @@ if page == "الرئيسية":
         )
 
         if st.form_submit_button("حفظ بياناتي"):
-
             st.session_state.name = name
-
             st.success("تم حفظ بياناتك في جلستك الحالية!")
 
     if st.session_state.name:
@@ -333,18 +446,18 @@ if page == "الرئيسية":
 
         st.markdown("""
         <div class="tile">
-            <h3>📅 التخطيط للمستقبل</h3>
-            <p>نظم موادك وأهدافك الدراسية.</p>
+            <h3>🤖 المساعد الذكي</h3>
+            <p>اسأل عن الكليات والتخصصات ومستقبلك الدراسي.</p>
         </div>
         """, unsafe_allow_html=True)
 
-        if st.button("خطط لمستقبلك", key="tile_plan"):
-            go_to("التخطيط للمستقبل")
+        if st.button("تحدث مع المساعد الذكي", key="tile_assistant"):
+            go_to("المساعد الذكي")
             st.rerun()
 
 
 # =====================================
-# 6. اكتشاف الاهتمامات
+# 7. اكتشاف الاهتمامات
 # =====================================
 
 elif page == "اكتشاف الاهتمامات":
@@ -461,7 +574,7 @@ elif page == "اكتشاف الاهتمامات":
 
 
 # =====================================
-# 7. تحليل القدرات - شات بوت مطور
+# 8. تحليل القدرات
 # =====================================
 
 elif page == "تحليل القدرات":
@@ -472,10 +585,6 @@ elif page == "تحليل القدرات":
         "أهلاً بك! هسألك مجموعة أسئلة قصيرة "
         "علشان نتعرف على طريقة تفكيرك ونقاط قوتك."
     )
-
-    # ---------------------------------
-    # الأسئلة وتحليل كل إجابة
-    # ---------------------------------
 
     questions = [
         {
@@ -642,34 +751,9 @@ elif page == "تحليل القدرات":
         }
     ]
 
-    # ---------------------------------
-    # تهيئة بيانات المحادثة
-    # ---------------------------------
-
-    if "ability_answers" not in st.session_state:
-        st.session_state.ability_answers = {}
-
-    if "ability_step" not in st.session_state:
-        st.session_state.ability_step = 0
-
-    if "ability_finished" not in st.session_state:
-        st.session_state.ability_finished = False
-
-    # ---------------------------------
-    # عرض المحادثة السابقة
-    # ---------------------------------
-
     for i, answer in st.session_state.ability_answers.items():
-
-        st.chat_message("assistant").write(
-            questions[i]["question"]
-        )
-
+        st.chat_message("assistant").write(questions[i]["question"])
         st.chat_message("user").write(answer)
-
-    # ---------------------------------
-    # طرح السؤال التالي
-    # ---------------------------------
 
     if not st.session_state.ability_finished:
 
@@ -689,12 +773,9 @@ elif page == "تحليل القدرات":
                     key=f"ability_answer_{step}"
                 )
 
-                submitted = st.form_submit_button("إرسال الإجابة")
-
-                if submitted:
+                if st.form_submit_button("إرسال الإجابة"):
 
                     st.session_state.ability_answers[step] = answer
-
                     st.session_state.ability_step += 1
 
                     if st.session_state.ability_step == len(questions):
@@ -710,25 +791,13 @@ elif page == "تحليل القدرات":
             f"السؤال {step + 1} من {len(questions)}"
         )
 
-    # ---------------------------------
-    # تحليل الإجابات وعرض التقرير
-    # ---------------------------------
-
     else:
 
-        st.success(
-            "انتهت المحادثة! تم تحليل إجاباتك بنجاح."
-        )
+        st.success("انتهت المحادثة! تم تحليل إجاباتك بنجاح.")
 
         st.subheader("📊 تقرير تحليل قدراتك")
 
-        st.write(
-            "بناءً على اختياراتك، دي أبرز الأنماط "
-            "اللي ظهرت في طريقة تفكيرك وتعلمك:"
-        )
-
         strengths = {}
-
         detailed_results = []
 
         for i, answer in st.session_state.ability_answers.items():
@@ -743,8 +812,6 @@ elif page == "تحليل القدرات":
                 "strength": strength,
                 "explanation": explanation
             })
-
-        # عرض نقاط القوة المتكررة
 
         st.markdown("### ⭐ أبرز نقاط القوة")
 
@@ -766,10 +833,7 @@ elif page == "تحليل القدرات":
                 unsafe_allow_html=True
             )
 
-        # عرض تحليل كل إجابة
-
         st.markdown("---")
-
         st.subheader("🔎 تحليل إجاباتك بالتفصيل")
 
         for result in detailed_results:
@@ -785,55 +849,31 @@ elif page == "تحليل القدرات":
                 st.write("**ماذا تعني إجابتك؟**")
                 st.write(result["explanation"])
 
-        # اقتراح أنشطة لتنمية القدرات
-
         st.markdown("---")
-
         st.subheader("🚀 اقتراحات لتنمية قدراتك")
 
         suggestions = {
-            "التفكير التحليلي":
-                "جرب حل المشكلات المنطقية وتقسيم المسائل الكبيرة إلى خطوات.",
-            "التفكير التجريبي":
-                "نفذ مشروعات صغيرة وجرب أكثر من طريقة للوصول إلى الحل.",
-            "البحث والاستكشاف":
-                "اختر موضوعاً يثير فضولك وابحث عنه من مصادر مختلفة.",
-            "التفكير الرياضي":
-                "تدرب على المسائل الرياضية والألغاز المنطقية.",
-            "التفكير التقني":
-                "ابدأ بتعلم البرمجة وأنشئ تطبيقات بسيطة.",
-            "الإبداع والابتكار":
-                "جرب التصميم أو ابتكار حلول جديدة لمشكلات يومية.",
-            "التواصل والتفاعل":
-                "شارك في الأنشطة الجماعية وتدرب على عرض أفكارك.",
-            "التعلم المستقل":
-                "ضع هدفاً تعليمياً صغيراً وابحث عن مصادر لتعلمه بنفسك.",
-            "التعلم التطبيقي":
-                "اربط كل موضوع تتعلمه بمثال عملي أو مشروع صغير.",
-            "التعلم بالتوجيه":
-                "استفد من الدروس المنظمة واسأل المتخصصين عند الحاجة.",
-            "التنظيم والقيادة":
-                "جرب تنظيم مشروع صغير وتقسيم المهام ومتابعة تنفيذها.",
-            "التحليل واتخاذ القرار":
-                "قارن بين الخيارات المختلفة قبل اختيار الحل المناسب.",
-            "التواصل والعمل الجماعي":
-                "شارك في مشروع جماعي وتدرب على تبادل الأفكار.",
-            "التفكير المنطقي":
-                "تدرب على الاستنتاج وربط الأسباب بالنتائج.",
-            "التفكير الإبداعي":
-                "اكتب أفكاراً متعددة لحل المشكلة الواحدة.",
-            "الاهتمام بالتفاصيل":
-                "جرب مهام تحتاج إلى الدقة والمراجعة.",
-            "الفهم الاجتماعي":
-                "اهتم بقراءة المواقف وفهم وجهات النظر المختلفة.",
-            "التخطيط والتنظيم":
-                "استخدم جدولاً بسيطاً لتقسيم أهدافك ومتابعة تقدمك.",
-            "المبادرة والمرونة":
-                "ابدأ مشروعات صغيرة وتعلم كيف تعدل خطتك عند ظهور تحديات.",
-            "التخطيط والبحث":
-                "اجمع المعلومات وقارن البدائل قبل بدء أي مشروع.",
-            "التعاون والتحفيز":
-                "اعمل مع مجموعة على هدف مشترك وتبادلوا الدعم والخبرات."
+            "التفكير التحليلي": "جرب حل المشكلات المنطقية وتقسيم المسائل الكبيرة إلى خطوات.",
+            "التفكير التجريبي": "نفذ مشروعات صغيرة وجرب أكثر من طريقة للوصول إلى الحل.",
+            "البحث والاستكشاف": "اختر موضوعاً يثير فضولك وابحث عنه من مصادر مختلفة.",
+            "التفكير الرياضي": "تدرب على المسائل الرياضية والألغاز المنطقية.",
+            "التفكير التقني": "ابدأ بتعلم البرمجة وأنشئ تطبيقات بسيطة.",
+            "الإبداع والابتكار": "جرب التصميم أو ابتكار حلول جديدة لمشكلات يومية.",
+            "التواصل والتفاعل": "شارك في الأنشطة الجماعية وتدرب على عرض أفكارك.",
+            "التعلم المستقل": "ضع هدفاً تعليمياً صغيراً وابحث عن مصادر لتعلمه بنفسك.",
+            "التعلم التطبيقي": "اربط كل موضوع تتعلمه بمثال عملي أو مشروع صغير.",
+            "التعلم بالتوجيه": "استفد من الدروس المنظمة واسأل المتخصصين عند الحاجة.",
+            "التنظيم والقيادة": "جرب تنظيم مشروع صغير وتقسيم المهام ومتابعة تنفيذها.",
+            "التحليل واتخاذ القرار": "قارن بين الخيارات المختلفة قبل اختيار الحل المناسب.",
+            "التواصل والعمل الجماعي": "شارك في مشروع جماعي وتدرب على تبادل الأفكار.",
+            "التفكير المنطقي": "تدرب على الاستنتاج وربط الأسباب بالنتائج.",
+            "التفكير الإبداعي": "اكتب أفكاراً متعددة لحل المشكلة الواحدة.",
+            "الاهتمام بالتفاصيل": "جرب مهام تحتاج إلى الدقة والمراجعة.",
+            "الفهم الاجتماعي": "اهتم بقراءة المواقف وفهم وجهات النظر المختلفة.",
+            "التخطيط والتنظيم": "استخدم جدولاً بسيطاً لتقسيم أهدافك ومتابعة تقدمك.",
+            "المبادرة والمرونة": "ابدأ مشروعات صغيرة وتعلم كيف تعدل خطتك عند ظهور تحديات.",
+            "التخطيط والبحث": "اجمع المعلومات وقارن البدائل قبل بدء أي مشروع.",
+            "التعاون والتحفيز": "اعمل مع مجموعة على هدف مشترك وتبادلوا الدعم والخبرات."
         }
 
         shown_suggestions = set()
@@ -851,11 +891,9 @@ elif page == "تحليل القدرات":
         st.markdown("---")
 
         st.caption(
-            "هذا التحليل استرشادي ويعتمد على إجاباتك في هذه المحادثة، "
+            "هذا التحليل استرشادي ويعتمد على إجاباتك، "
             "ولا يمثل اختباراً علمياً أو حكماً نهائياً على قدراتك."
         )
-
-        # إعادة الاختبار
 
         if st.button("🔄 إعادة الاختبار", key="restart_ability"):
 
@@ -874,7 +912,7 @@ elif page == "تحليل القدرات":
 
 
 # =====================================
-# 8. استكشاف التخصصات
+# 9. استكشاف التخصصات
 # =====================================
 
 elif page == "استكشاف التخصصات":
@@ -968,110 +1006,92 @@ elif page == "استكشاف التخصصات":
 
 
 # =====================================
-# 9. التخطيط للمستقبل
+# 10. المساعد الذكي
 # =====================================
 
-elif page == "التخطيط للمستقبل":
+elif page == "المساعد الذكي":
 
-    st.title("📅 التخطيط للمستقبل")
-
-    st.write("أضف المواد والدرجات لمتابعة مستواك الدراسي.")
-
-    with st.form("subject_form"):
-
-        subject_name = st.text_input("اسم المادة")
-
-        grade = st.number_input(
-            "الدرجة من 100",
-            min_value=0,
-            max_value=100,
-            value=70
-        )
-
-        if st.form_submit_button("إضافة المادة"):
-
-            if subject_name.strip():
-
-                st.session_state.subjects.append({
-                    "name": subject_name.strip(),
-                    "grade": int(grade)
-                })
-
-                st.success("تمت إضافة المادة!")
-
-            else:
-                st.warning("اكتب اسم المادة أولاً.")
-
-    st.markdown("---")
-
-    st.subheader("المواد المسجلة")
-
-    if st.session_state.subjects:
-
-        for i, subject in enumerate(st.session_state.subjects):
-
-            col1, col2, col3 = st.columns([3, 2, 1])
-
-            with col1:
-                st.write(subject["name"])
-
-            with col2:
-                st.write(f'{subject["grade"]}/100')
-
-            with col3:
-                if st.button("حذف", key=f"delete_{i}"):
-                    st.session_state.subjects.pop(i)
-                    st.rerun()
-
-        average = sum(
-            s["grade"] for s in st.session_state.subjects
-        ) / len(st.session_state.subjects)
-
-        st.metric("متوسط درجاتك", f"{average:.1f}%")
-
-        st.subheader("أولويات المذاكرة")
-
-        for subject in sorted(
-            st.session_state.subjects,
-            key=lambda x: x["grade"]
-        ):
-
-            if subject["grade"] < 50:
-                priority = "مرتفعة جداً"
-            elif subject["grade"] < 70:
-                priority = "مرتفعة"
-            elif subject["grade"] < 85:
-                priority = "متوسطة"
-            else:
-                priority = "مراجعة ومتابعة"
-
-            st.markdown(
-                f'<div class="result"><h3>{subject["name"]}</h3>'
-                f'<p>الدرجة: {subject["grade"]}/100</p>'
-                f'<p>الأولوية: {priority}</p></div>',
-                unsafe_allow_html=True
-            )
-
-    else:
-        st.info("لم تضف أي مواد حتى الآن.")
-
-    st.markdown("---")
-
-    st.subheader("خطوات مقترحة لتحسين مستواك")
+    st.title("🤖 المساعد الدراسي الذكي")
 
     st.markdown("""
-    1. حدد المواد التي تحتاج إلى تحسين.
-    2. قسم كل مادة إلى موضوعات صغيرة.
-    3. ضع جدولاً واقعياً للمذاكرة.
-    4. اختبر فهمك باستمرار.
-    5. راجع تقدمك وعدّل خطتك.
-    """)
+    <div class="hero">
+        <h3>أهلاً بك في المساعد الذكي!</h3>
+        <p>
+        اسأل عن الكليات والتخصصات والجامعات،
+        أو تحدث عن اهتماماتك وأهدافك الدراسية.
+        أنا هنا لمساعدتك في فهم اختياراتك.
+        </p>
+    </div>
+    """, unsafe_allow_html=True)
+
+    # الترحيب الأول
+
+    if not st.session_state.chat_messages:
+
+        st.chat_message("assistant").write(
+            f"أهلاً {st.session_state.name or 'بك'}! 👋 "
+            "أنا مساعدك الدراسي الذكي. "
+            "إيه الموضوع اللي تحب نتكلم فيه؟"
+        )
+
+    # عرض المحادثة السابقة
+
+    for message in st.session_state.chat_messages:
+
+        with st.chat_message(message["role"]):
+            st.markdown(message["content"])
+
+    # مسح المحادثة
+
+    if st.button("🗑️ بدء محادثة جديدة", key="clear_chat"):
+
+        st.session_state.chat_messages = []
+        st.rerun()
+
+    st.markdown("---")
+
+    # استقبال سؤال الطالب
+
+    user_prompt = st.chat_input(
+        "اكتب سؤالك هنا..."
+    )
+
+    if user_prompt:
+
+        st.session_state.chat_messages.append({
+            "role": "user",
+            "content": user_prompt
+        })
+
+        with st.chat_message("user"):
+            st.markdown(user_prompt)
+
+        with st.chat_message("assistant"):
+
+            with st.spinner("المساعد يفكر في إجابتك..."):
+
+                # إرسال آخر رسائل المحادثة
+                conversation = st.session_state.chat_messages[-12:]
+
+                answer = get_ai_response(conversation)
+
+                st.markdown(answer)
+
+        st.session_state.chat_messages.append({
+            "role": "assistant",
+            "content": answer
+        })
+
+    st.caption(
+        "المساعد يستخدم نموذجاً خارجياً عبر API. "
+        "تحقق من المعلومات الرسمية للجامعات وشروط القبول."
+    )
 
     st.button("العودة إلى الرئيسية", on_click=back_home)
 
 
 # =====================================
-# 10. نهاية الموقع
+# 11. نهاية الموقع
 # =====================================
 
 st.markdown("---")
